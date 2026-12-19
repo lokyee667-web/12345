@@ -15,6 +15,51 @@
     <link rel="stylesheet" href="css/platform-qq.css">
     <link rel="stylesheet" href="css/platform-wechat-moments.css">
     <link rel="stylesheet" href="css/platform-xiaohongshu.css">
+    <style>
+        .bulk-paste-module {
+            margin: 12px 0;
+            padding: 14px;
+            border: 1px solid #e5e7eb;
+            border-radius: 10px;
+            background: #fff;
+        }
+        .bulk-paste-module h3 {
+            margin: 0 0 4px;
+            font-size: 16px;
+        }
+        .bulk-paste-module p {
+            margin: 0 0 10px;
+            color: #6b7280;
+            font-size: 13px;
+        }
+        .bulk-paste-module label {
+            display: block;
+            margin-bottom: 6px;
+            font-weight: 600;
+            font-size: 13px;
+        }
+        .bulk-paste-module textarea {
+            width: 100%;
+            min-height: 150px;
+            box-sizing: border-box;
+            resize: vertical;
+            border: 1px solid #d1d5db;
+            border-radius: 8px;
+            padding: 10px;
+            font: 14px/1.5 inherit;
+        }
+        .bulk-paste-actions {
+            display: flex;
+            gap: 8px;
+            margin-top: 8px;
+        }
+        .bulk-paste-status {
+            min-height: 18px;
+            margin-top: 8px;
+            color: #4b5563;
+            font-size: 13px;
+        }
+    </style>
 </head>
 <body>
     <div id="app" v-cloak>
@@ -98,6 +143,18 @@
                         :data="projectData.imessage"
                         @update="updatePlatformData('imessage', $event)">
                     </imessage-editor>
+                    <div class="bulk-paste-module" id="bulkPasteModule" v-if="currentPlatform === 'imessage'">
+                        <h3>整段粘贴</h3>
+                        <p>支持任意两名说话人、光冒号交替和时间标记；识别标记不会显示在消息气泡里。</p>
+                        <label for="bulkConversationModule">对话文本</label>
+                        <textarea id="bulkConversationModule" spellcheck="false"
+                            placeholder="TJ: You said my comms encryption had twenty-three bugs.&#10;B: Yes&#10;B: I tried to fix some of them.&#10;TJ: How many are left?&#10;B: Fifty-five."></textarea>
+                        <div class="bulk-paste-actions">
+                            <button id="parseConversationModule" class="btn btn-primary" type="button">识别并替换消息</button>
+                            <button id="swapParticipantsModule" class="btn btn-outline" type="button">一键交换双方</button>
+                        </div>
+                        <div class="bulk-paste-status" id="bulkPasteStatus" role="status" aria-live="polite"></div>
+                    </div>
 
                     <!-- WhatsApp 编辑器 -->
                     <whatsapp-editor v-if="currentPlatform === 'whatsapp'"
@@ -296,6 +353,153 @@
 
     <!-- 主应用 -->
     <script src="js/app.js?v=3.7"></script>
+    <script>
+        (function () {
+            const textarea = document.getElementById('bulkConversationModule');
+            const parseButton = document.getElementById('parseConversationModule');
+            const swapButton = document.getElementById('swapParticipantsModule');
+            const status = document.getElementById('bulkPasteStatus');
+
+            if (!textarea || !parseButton || !swapButton || !status) return;
+
+            let parsedMessages = [];
+            let participantNames = {};
+
+            function setStatus(message) {
+                status.textContent = message;
+            }
+
+            function parseSpeakerLine(line) {
+                const match = line.match(/^\s*([^:：]+?)\s*[:：]\s*(.*)$/u);
+                if (!match) return null;
+                return { speaker: match[1].trim(), text: match[2].trim() };
+            }
+
+            function parseImportedText(source) {
+                const lines = source.replace(/\r\n?/g, '\n').split('\n');
+                const parsed = [];
+                const speakers = new Map();
+                let current = null;
+                let bareIndex = 0;
+                const names = [];
+
+                function addMessage(direction, text, speakerKey) {
+                    current = { type: 'message', direction, text, speakerKey };
+                    parsed.push(current);
+                }
+
+                lines.forEach((line) => {
+                    const trimmed = line.trim();
+                    if (!trimmed) {
+                        if (current) current.text += '\n';
+                        return;
+                    }
+
+                    const timeMatch = trimmed.match(/^([01]?\d|2[0-3]):([0-5]\d)(?:\s*[:：].*)?$/u);
+                    if (timeMatch) {
+                        const text = trimmed.replace(/[：]/g, ':');
+                        parsed.push({ type: 'separator', text, systemGenerated: true });
+                        current = null;
+                        return;
+                    }
+
+                    const speakerLine = parseSpeakerLine(line);
+                    if (speakerLine) {
+                        const key = speakerLine.speaker.toLocaleLowerCase();
+                        if (!speakers.has(key) && speakers.size < 2) {
+                            const direction = key === 'tj'
+                                ? 'received'
+                                : key === 'b'
+                                    ? 'sent'
+                                    : speakers.size === 0 ? 'sent' : 'received';
+                            speakers.set(key, direction);
+                            names.push(speakerLine.speaker);
+                        }
+                        if (speakers.has(key)) {
+                            addMessage(speakers.get(key), speakerLine.text, key);
+                        }
+                        return;
+                    }
+
+                    const bare = line.match(/^\s*[:：][ \t]?(.*)$/u);
+                    if (bare) {
+                        addMessage(bareIndex % 2 === 0 ? 'sent' : 'received', bare[1], '');
+                        bareIndex += 1;
+                        return;
+                    }
+
+                    if (current) current.text += '\n' + line;
+                });
+
+                const directions = new Map();
+                const usedDirections = new Set();
+                names.forEach((name, index) => {
+                    const key = name.toLocaleLowerCase();
+                    const preferred = key === 'tj' ? 'received' : key === 'b' ? 'sent' : (index === 0 ? 'sent' : 'received');
+                    const direction = usedDirections.has(preferred)
+                        ? (preferred === 'sent' ? 'received' : 'sent')
+                        : preferred;
+                    directions.set(key, direction);
+                    usedDirections.add(direction);
+                    participantNames[direction] = name;
+                });
+
+                parsed.forEach((item) => {
+                    if (!item.speakerKey) return;
+                    item.direction = directions.get(item.speakerKey) || item.direction;
+                    delete item.speakerKey;
+                });
+
+                return parsed;
+            }
+
+            function replaceMessages() {
+                parsedMessages = parseImportedText(textarea.value);
+                const messageCount = parsedMessages.filter((item) => item.type === 'message').length;
+                if (!messageCount) {
+                    setStatus('没有识别到消息，请检查说话人标记或光冒号格式。');
+                    return;
+                }
+
+                try {
+                    localStorage.setItem('bulkConversationParsed', JSON.stringify({
+                        messages: parsedMessages,
+                        participants: participantNames
+                    }));
+                } catch (_) {
+                    // Local storage can be unavailable for file URLs.
+                }
+
+                window.dispatchEvent(new CustomEvent('bulk-messages-replaced', {
+                    detail: { messages: parsedMessages, participants: participantNames }
+                }));
+                setStatus('已识别并替换 ' + messageCount + ' 条消息。');
+            }
+
+            function swapParticipants() {
+                parsedMessages = parsedMessages.map((item) => {
+                    if (item.type !== 'message') return item;
+                    return { ...item, direction: item.direction === 'sent' ? 'received' : 'sent' };
+                });
+
+                participantNames = {
+                    sent: participantNames.received || '',
+                    received: participantNames.sent || ''
+                };
+
+                window.dispatchEvent(new CustomEvent('bulk-messages-replaced', {
+                    detail: { messages: parsedMessages, participants: participantNames, swapped: true }
+                }));
+                setStatus(parsedMessages.length ? '双方位置已交换。' : '请先识别并替换消息。');
+            }
+
+            parseButton.addEventListener('click', replaceMessages);
+            textarea.addEventListener('paste', () => {
+                window.setTimeout(replaceMessages, 0);
+            });
+            swapButton.addEventListener('click', swapParticipants);
+        })();
+    </script>
 </body>
 </html>
 
