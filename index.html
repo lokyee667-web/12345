@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fake Message截图生成器</title>
   <style>
+    @font-face {
+      font-family: "Source Han Sans CN";
+      src: url("https://raw.githubusercontent.com/adobe-fonts/source-han-sans/release/SubsetOTF/CN/SourceHanSansCN-Regular.otf") format("opentype");
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+    }
+
     :root {
       color-scheme: light;
       --ink: #19202a;
@@ -1565,12 +1573,12 @@
       }
 
       function setFont(ctx, weight, size) {
-        ctx.font = `${weight} ${size}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
+        ctx.font = `${weight} ${size}px "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif`;
         ctx.letterSpacing = '0px';
       }
 
       function setMessageFont(ctx, size) {
-        ctx.font = `300 ${size}px "Helvetica Neue", Arial, sans-serif`;
+        ctx.font = `300 ${size}px "Source Han Sans CN", "Helvetica Neue", Arial, sans-serif`;
         ctx.letterSpacing = '0.21px';
       }
 
@@ -2203,8 +2211,16 @@
         return cleaned || 'Fake-Message';
       }
 
+      async function ensureSourceHanSansLoaded() {
+        if (document.fonts && document.fonts.load) {
+          await document.fonts.load('400 16px "Source Han Sans CN"');
+          await document.fonts.ready;
+        }
+      }
+
       async function exportPng() {
         try {
+          await ensureSourceHanSansLoaded();
           await ensureMessageImagesLoaded();
           renderPreview();
           canvas.toBlob((blob) => {
@@ -2489,7 +2505,7 @@
 
       importFromHash();
       changeLanguage(state.language);
-      renderPreview();
+      ensureSourceHanSansLoaded().then(renderPreview);
       autosave();
     })();
   </script>
